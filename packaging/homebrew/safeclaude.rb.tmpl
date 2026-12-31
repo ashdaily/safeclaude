@@ -1,0 +1,43 @@
+class Safeclaude < Formula
+  desc "Run Claude Code in a container that can only see the current directory"
+  homepage "https://github.com/ashdaily/safeclaude"
+  version "@VERSION@"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "@BASE_URL@/safeclaude_darwin_arm64.tar.gz"
+      sha256 "@SHA_darwin_arm64@"
+    end
+    on_intel do
+      url "@BASE_URL@/safeclaude_darwin_amd64.tar.gz"
+      sha256 "@SHA_darwin_amd64@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "@BASE_URL@/safeclaude_linux_arm64.tar.gz"
+      sha256 "@SHA_linux_arm64@"
+    end
+    on_intel do
+      url "@BASE_URL@/safeclaude_linux_amd64.tar.gz"
+      sha256 "@SHA_linux_amd64@"
+    end
+  end
+
+  def install
+    bin.install "safeclaude"
+  end
+
+  def caveats
+    <<~EOS
+      safeclaude needs Docker to be installed and running.
+      Check your setup from a project directory with: safeclaude self doctor
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/safeclaude self version")
+  end
+end

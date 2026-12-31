@@ -1,0 +1,32 @@
+version: 2
+project_name: safeclaude
+
+builds:
+  - main: ./cmd/safeclaude
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+
+archives:
+  - name_template: "safeclaude_{{ .Os }}_{{ .Arch }}"
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+nfpms:
+  - package_name: safeclaude
+    file_name_template: "safeclaude_{{ .Version }}_{{ .Arch }}"
+    formats: [deb]
+    maintainer: ashdaily <ashdaily@users.noreply.github.com>
+    homepage: https://github.com/ashdaily/safeclaude
+    description: Run Claude Code in a container that can only see the current directory
+    license: MIT
+    section: devel
+    bindir: /usr/bin
+    recommends: ["docker.io | docker-ce | docker-desktop"]
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/safeclaude/copyright
