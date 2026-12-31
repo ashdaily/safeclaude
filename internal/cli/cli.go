@@ -21,7 +21,7 @@ const usage = `safeclaude runs Claude Code in a container that can only see the 
 
 Usage:
   safeclaude [safeclaude flags] [claude arguments]
-  safeclaude self version|doctor|shell|reset|help
+  safeclaude self import|doctor|shell|reset|version|help
 
 safeclaude flags (must come before any claude argument; "--" ends them):
   --yolo            let Claude act without permission prompts
@@ -32,10 +32,12 @@ safeclaude flags (must come before any claude argument; "--" ends them):
   --git-config-rw   let Claude change .git/config and .git/hooks
 
 Commands:
-  self version      print safeclaude's version and image
+  self import       copy your Claude Code settings, skills and MCP servers into
+                    the sandbox, after asking (--dry-run, -y, --mcp NAME)
   self doctor       check that this machine and directory are ready
   self shell        open bash in the sandbox (extra arguments go to bash)
   self reset [-y]   delete the saved login, settings, history and toolchains
+  self version      print safeclaude's version and image
 
 Everything else goes to Claude Code, for example:
   safeclaude --continue
@@ -86,6 +88,8 @@ func self(version string, args []string) error {
 			return errors.New("--yolo does not apply to self shell")
 		}
 		return launch(version, opts, "shell", rest)
+	case "import":
+		return importCommand(version, args)
 	case "reset":
 		return reset(args)
 	}
@@ -122,11 +126,7 @@ func launch(version string, o Options, mode string, args []string) error {
 		return err
 	}
 
-	uid, gid := os.Getuid(), os.Getgid()
-	if docker.Rootless {
-		// Container root is the unprivileged host user under rootless Docker.
-		uid, gid = 0, 0
-	}
+	uid, gid := containerUser(docker)
 	if o.Yolo && uid == 0 {
 		return errors.New("--yolo is unavailable here: Claude Code refuses to skip permission prompts as root (this includes rootless Docker, where you are root inside the container)")
 	}
@@ -139,6 +139,11 @@ func launch(version string, o Options, mode string, args []string) error {
 		fmt.Fprintln(os.Stderr, "safeclaude: warning:", w)
 	}
 
+	tty := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
+	if tty && mode == "claude" {
+		offerImport(version, o, docker)
+	}
+
 	env, names := containerEnv(os.Environ(), o.Env, sandbox.GitIdentity(project))
 	if o.Yolo {
 		args = append([]string{"--dangerously-skip-permissions"}, args...)
@@ -149,7 +154,7 @@ func launch(version string, o Options, mode string, args []string) error {
 		Image:    imageRef(version, o),
 		UID:      uid,
 		GID:      gid,
-		TTY:      term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())),
+		TTY:      tty,
 		Ports:    o.Ports,
 		Env:      names,
 		Pinned:   git.Pin,
@@ -158,10 +163,31 @@ func launch(version string, o Options, mode string, args []string) error {
 		Mode:     mode,
 		Args:     args,
 	})
-	if err := syscall.Exec(docker.Path, append([]string{"docker"}, argv...), env); err != nil {
+	if err := syscall.Exec(docker.Path, append([]string{"docker"}, argv...), dockerEnv(env)); err != nil {
 		return fmt.Errorf("could not start docker: %w", err)
 	}
 	return nil
+}
+
+// containerUser returns the ids that map to the host user inside the container.
+func containerUser(docker sandbox.Docker) (uid, gid int) {
+	if docker.Rootless {
+		// Container root is the unprivileged host user under rootless Docker.
+		return 0, 0
+	}
+	return os.Getuid(), os.Getgid()
+}
+
+// dockerEnv turns off the tips that the docker command prints after errors,
+// unless the user has chosen a setting.
+func dockerEnv(env []string) []string {
+	const name = "DOCKER_CLI_HINTS="
+	for _, kv := range env {
+		if strings.HasPrefix(kv, name) {
+			return env
+		}
+	}
+	return append(env, name+"false")
 }
 
 // forwarded are the host variables passed to the container when set.

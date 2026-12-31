@@ -124,9 +124,106 @@ group_languages() {
   equal "python" "$(sh_in 'python3 -c "print(1)"')" 1
 }
 
+# Runs a command on a terminal, answering each prompt in turn.
+# Usage: on_tty "answers" command...   (one character per prompt)
+on_tty() {
+  python3 - "$@" <<'PY'
+import os, pty, select, sys, time
+answers, cmd = list(sys.argv[1]), sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+out, seen, end = b"", 0, time.time() + 90
+while time.time() < end:
+    if select.select([fd], [], [], 0.2)[0]:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        out += data
+    while answers and out.count(b"[y/N]") > seen:
+        seen += 1
+        os.write(fd, answers.pop(0).encode() + b"\n")
+sys.stdout.buffer.write(out)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) if hasattr(os, "waitstatus_to_exitcode") else os.WEXITSTATUS(os.waitpid(pid, 0)[1]))
+PY
+}
+
+group_import() {
+  mkdir "$DIR/p" && cd "$DIR/p" || return
+  export CLAUDE_CONFIG_DIR=$DIR/host
+  local h=$CLAUDE_CONFIG_DIR before
+  mkdir -p "$h/skills/hello" "$h/skills/synced/x" "$h/projects/p" "$h/agents" "$DIR/dotfiles"
+  echo 'MEMORY-OK' >"$DIR/dotfiles/CLAUDE.md"; ln -s "$DIR/dotfiles/CLAUDE.md" "$h/CLAUDE.md"
+  printf -- '---\nname: hello\ndescription: says hello\n---\nhi\n' >"$h/skills/hello/SKILL.md"
+  printf '#!/bin/sh\necho ran\n' >"$h/skills/hello/run.sh"; chmod +x "$h/skills/hello/run.sh"
+  echo "\$(touch /tmp/pwned)" >"$h/agents/\$(touch pwned) 'q\".md"
+  # Everything marked CANARY must stay on the host.
+  echo CANARY | tee "$h/.credentials.json" "$h/history.jsonl" "$h/projects/p/t.jsonl" "$h/skills/synced/x/SKILL.md" \
+    "$h/skills/hello/.env" "$DIR/private" >/dev/null
+  ln -s "$DIR/private" "$h/skills/hello/nested"
+  cat >"$h/settings.json" <<'JSON'
+{"theme":"light","permissions":{"deny":["Read(./secret)"],"defaultMode":"bypassPermissions"},
+ "env":{"TOKEN":"CANARY"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"CANARY"}]}]},
+ "statusLine":{"type":"command","command":"CANARY"},"apiKeyHelper":"CANARY"}
+JSON
+  cat >"$h/.claude.json" <<'JSON'
+{"oauthAccount":{"emailAddress":"CANARY"},"projects":{"/x":{"mcpServers":{"p":{"command":"CANARY"}}}},
+ "mcpServers":{"web":{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer WEBKEY"}},
+ "refused":{"type":"http","url":"https://no.example.com/CANARY"},"prog":{"command":"echo","args":["PROGKEY"]}}}
+JSON
+  before=$(cd "$h" && find . -type f -exec cksum {} + | sort)
+
+  check "dry run" "$SC" self import --dry-run
+  refute "dry run shows no secrets" grep -E 'CANARY|WEBKEY|PROGKEY' "$DIR/out"
+  refute "dry run makes no volume" docker volume inspect "$SAFECLAUDE_VOLUME"
+  refute "needs consent without a terminal" sh -c "'$SC' self import </dev/null"
+  refute "invalid server name" "$SC" self import -y --mcp nope
+
+  # First launch: yes to files, no to "refused", yes to "web".
+  on_tty yny "$SC" --version >"$DIR/first" 2>&1
+  equal "first launch offers, then starts" "$(grep -c -e 'Welcome to safeclaude' -e 'Imported' -e '(Claude Code)' "$DIR/first")" 3
+  on_tty "" "$SC" --version >"$DIR/second" 2>&1
+  refute "offers only once" grep -q Welcome "$DIR/second"
+
+  equal "linked CLAUDE.md is copied" "$(sh_in 'cat "$CLAUDE_CONFIG_DIR/CLAUDE.md"')" MEMORY-OK
+  equal "skill script still runs" "$(sh_in '"$CLAUDE_CONFIG_DIR/skills/hello/run.sh"')" ran
+  equal "hostile file name is only a name" "$(sh_in 'ls "$CLAUDE_CONFIG_DIR/agents" | wc -l; find / -name "pwned*" 2>/dev/null')" 1
+  equal "safe settings only" "$(sh_in 'jq -c "[.theme, .permissions]" "$CLAUDE_CONFIG_DIR/settings.json"; jq -r "keys[]" "$CLAUDE_CONFIG_DIR/settings.json" | grep -E "env|hooks|statusLine|apiKey"')" '["light",{"deny":["Read(./secret)"]}]'
+  equal "only the approved server" "$(sh_in 'jq -c ".mcpServers | keys" "$CLAUDE_CONFIG_DIR/.claude.json"')" '["web"]'
+  check "Claude Code sees the server" "$SC" --no-update mcp get web
+  check "volume search works" sh_in 'grep -rIl WEBKEY "$HOME" --exclude-dir=versions'
+  refute "nothing private in the volume" sh_in 'grep -rIl -e CANARY -e PROGKEY "$HOME" --exclude-dir=versions'
+
+  # Import again over existing state.
+  sh_in 'cd "$CLAUDE_CONFIG_DIR" && jq ".theme=\"dark\" | .model=\"mine\"" settings.json >s && mv s settings.json && mkdir -p skills/own && touch skills/own/x && jq ".mcpServers.own={\"command\":\"x\"} | .marker=1" .claude.json >c && mv c .claude.json'
+  check "import again with a local program" "$SC" self import -y --mcp prog
+  equal "merges and keeps sandbox changes" "$(sh_in 'cd "$CLAUDE_CONFIG_DIR"; jq -r ".theme, .model" settings.json; jq -c "[.marker, (.mcpServers|keys)]" .claude.json; ls skills/own; ls -A "$HOME" | grep -c import')" \
+    "$(printf 'light\nmine\n[1,["own","prog","web"]]\nx\n0')"
+
+  "$SC" self shell -c 'sleep 60' &
+  for _ in $(seq 50); do [ -n "$(docker ps -q --filter "volume=$SAFECLAUDE_VOLUME")" ] && break; sleep 0.2; done
+  explains "running session blocks import" 'session is running' "$SC" self import -y
+  docker kill "$(docker ps -q --filter "volume=$SAFECLAUDE_VOLUME")" >/dev/null; wait
+
+  "$SC" self reset -y >/dev/null
+  on_tty n "$SC" --version >"$DIR/declined" 2>&1
+  equal "declining still starts" "$(grep -c -e Skipped -e '(Claude Code)' "$DIR/declined")" 2
+  refute "declining copies nothing" sh_in 'grep -q MEMORY-OK "$CLAUDE_CONFIG_DIR/CLAUDE.md"'
+
+  "$SC" self reset -y >/dev/null
+  echo '{broken' >"$h/settings.json"
+  on_tty "" "$SC" --version >"$DIR/broken" 2>&1
+  equal "broken host settings do not stop launch" "$(grep -c -e 'not valid' -e '(Claude Code)' "$DIR/broken")" 2
+  equal "host files unchanged" "$(cd "$h" && find . -type f ! -name settings.json -exec cksum {} + | sort)" "$(echo "$before" | grep -v '/settings.json$')"
+  unset CLAUDE_CONFIG_DIR
+}
+
 mkdir "$WORK/bin"
 (cd "$ROOT" && go build -o "$SC" ./cmd/safeclaude) || exit 1
-[ $# -gt 0 ] || set -- isolation cli install upgrade languages
+[ $# -gt 0 ] || set -- isolation cli install upgrade languages import
 pids=()
 for g in "$@"; do
   mkdir "$WORK/$g"

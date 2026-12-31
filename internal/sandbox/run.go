@@ -12,18 +12,19 @@ const Home = "/safeclaude/home"
 
 // Spec describes one sandbox container.
 type Spec struct {
-	Project  string // the only host directory made visible
-	Volume   string
-	Image    string
-	UID, GID int
-	TTY      bool
-	Ports    []int
-	Env      []string // names only
-	Pinned   []string // directories inside Project that must not be renamed
-	ReadOnly []string // paths inside Project to protect
-	NoUpdate bool
-	Mode     string // "claude" or "shell"
-	Args     []string
+	Project   string // the only host directory made visible; none if empty
+	Volume    string
+	Image     string
+	UID, GID  int
+	TTY       bool
+	Ports     []int
+	Env       []string // names only
+	Pinned    []string // directories inside Project that must not be renamed
+	ReadOnly  []string // paths inside Project to protect
+	NoUpdate  bool
+	NoNetwork bool
+	Mode      string // "claude" or "shell"
+	Args      []string
 }
 
 // RunArgs builds the arguments to docker. The project keeps its host path so
@@ -37,8 +38,12 @@ func RunArgs(s Spec) []string {
 		"--pids-limit", "4096",
 		"--user", fmt.Sprintf("%d:%d", s.UID, s.GID),
 		"--mount", mount("type=volume", "source="+s.Volume, "target="+Home),
-		"--mount", mount("type=bind", "source="+s.Project, "target="+s.Project),
-		"--workdir", s.Project,
+	}
+	if s.Project != "" {
+		a = append(a, "--mount", mount("type=bind", "source="+s.Project, "target="+s.Project), "--workdir", s.Project)
+	}
+	if s.NoNetwork {
+		a = append(a, "--network", "none")
 	}
 	// A mountpoint cannot be renamed, but its parent can. Mounting .git onto
 	// itself stops it being swapped for a copy without the read-only files.

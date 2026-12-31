@@ -69,6 +69,8 @@ safeclaude
 
 The first launch downloads the container image and Claude Code, then asks you to log in: open the link it shows and paste the code back. Your login is remembered after that.
 
+Already use Claude Code? On first launch, safeclaude offers to copy in your settings, skills and MCP servers. It shows you the list and asks first.
+
 Everything you know from Claude Code still works:
 
 ```sh
@@ -93,6 +95,7 @@ Put these before any Claude Code arguments.
 
 | Command | What it does |
 |:--|:--|
+| `safeclaude self import` | Copies your Claude Code setup into the sandbox, after asking |
 | `safeclaude self doctor` | Checks that your machine is ready |
 | `safeclaude self shell` | Opens a shell inside the sandbox |
 | `safeclaude self reset` | Deletes your saved login, settings, history and toolchains |
@@ -136,7 +139,7 @@ No sandbox covers everything. Know these limits before you rely on it.
 | **Your project files** | Claude can change or delete anything in the directory. Commit first, especially with `--yolo`. |
 | **Code you run later** | Build scripts, `.husky` hooks and editor tasks edited in the sandbox run with full access on your machine. Git protection covers the common paths, not all of them (submodule hooks, for example). Review changes first. |
 | **The network** | Internet access is open, and services on your machine or local network may be reachable. Malicious code could send out project contents or your saved Claude login. |
-| **Shared state** | All projects share one login, history, settings and toolchains. A session can read other projects' transcripts and alter shared settings or tools, but cannot see other projects' files. |
+| **Shared state** | All projects share one login, history, toolchains and settings, including any MCP keys you import. A session can read other projects' transcripts and alter shared settings or tools, but cannot see other projects' files. |
 | **Container escapes** | Isolation is only as strong as Docker and the kernel beneath it. |
 
 ## FAQ
@@ -150,10 +153,29 @@ Not by default, because your SSH keys and git credentials stay outside. To allow
 </details>
 
 <details>
-<summary><b>Does it use my existing Claude settings and MCP servers?</b></summary>
+<summary><b>Can it use my existing Claude settings and MCP servers?</b></summary>
 <br>
 
-No. Your `~/.claude` folder is not shared. safeclaude keeps its own settings, which persist between sessions.
+Yes. safeclaude offers to copy them on first launch, and `safeclaude self import` does it at any time. Add `--dry-run` to see the list without copying.
+
+| | |
+|:--|:--|
+| **Copied** | `CLAUDE.md`, rules, skills, agents, commands, output styles, themes, keybindings, and settings known to be safe |
+| **Copied if you agree to each one** | Web-based MCP servers, including any keys in their settings |
+| **Only if you name it** | MCP servers that run a program or live on your machine: `--mcp NAME` |
+| **Never copied** | Your login, session history, plugins, hooks, and environment variables from your settings |
+
+It is a one-way copy. Your `~/.claude` folder is never mounted, and nothing in the sandbox can change it. That matters because hooks in that folder run commands on your machine.
+
+Run the import again after you change your setup. It replaces files and settings of the same name and deletes nothing.
+
+</details>
+
+<details>
+<summary><b>Why do I have to log in again?</b></summary>
+<br>
+
+You log in once for safeclaude, not once per project. Your existing login is not copied because its refresh token works only once: two copies would sign each other out.
 
 </details>
 

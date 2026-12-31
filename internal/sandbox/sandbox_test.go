@@ -59,6 +59,13 @@ func TestRunArgs(t *testing.T) {
 	}
 }
 
+func TestRunArgsWithoutProject(t *testing.T) {
+	joined := strings.Join(RunArgs(Spec{Volume: "v", Image: "img", NoNetwork: true, Mode: "shell"}), " ")
+	if strings.Contains(joined, "type=bind") || strings.Contains(joined, "--workdir") || !strings.Contains(joined, "--network none") {
+		t.Error(joined)
+	}
+}
+
 func TestMountQuoting(t *testing.T) {
 	src := `source=/a, b:"c"`
 	got, err := csv.NewReader(strings.NewReader(mount("type=bind", src))).Read()
