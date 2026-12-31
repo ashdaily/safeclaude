@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/ashdaily/safeclaude/internal/profile"
 	"github.com/ashdaily/safeclaude/internal/sandbox"
 )
 
@@ -21,9 +22,10 @@ const usage = `safeclaude runs Claude Code in a container that can only see the 
 
 Usage:
   safeclaude [safeclaude flags] [claude arguments]
-  safeclaude self import|doctor|shell|reset|version|help
+  safeclaude self import|profile|doctor|shell|reset|version|help
 
 safeclaude flags (must come before any claude argument; "--" ends them):
+  --profile NAME    use this profile for one session (see self profile)
   --yolo            let Claude act without permission prompts
   --port N          publish container port N on 127.0.0.1 (repeatable)
   --env NAME        pass a host environment variable through (repeatable)
@@ -34,6 +36,9 @@ safeclaude flags (must come before any claude argument; "--" ends them):
 Commands:
   self import       copy your Claude Code settings, skills and MCP servers into
                     the sandbox, after asking (--dry-run, -y, --mcp NAME)
+  self profile      show which saved state this folder uses
+  self profile NAME give this folder and everything inside it a separate login,
+                    history, settings and toolchains (--clear undoes it)
   self doctor       check that this machine and directory are ready
   self shell        open bash in the sandbox (extra arguments go to bash)
   self reset [-y]   delete the saved login, settings, history and toolchains
@@ -43,6 +48,8 @@ Everything else goes to Claude Code, for example:
   safeclaude --continue
   safeclaude -p "explain this repo"
   safeclaude --help
+
+self import, shell and reset also take --profile NAME.
 `
 
 // Main runs the CLI and returns the exit code.
@@ -61,6 +68,10 @@ func run(version string, args []string) error {
 	opts, rest, err := ParseArgs(args)
 	if err != nil {
 		return err
+	}
+	// Without this, "--profile x self reset" would reach Claude as a prompt.
+	if used := len(args) - len(rest); used > 0 && len(rest) > 0 && rest[0] == "self" && args[used-1] != "--" {
+		return errors.New("put options after the command, for example: safeclaude self shell --profile NAME")
 	}
 	return launch(version, opts, "claude", rest)
 }
@@ -88,6 +99,8 @@ func self(version string, args []string) error {
 			return errors.New("--yolo does not apply to self shell")
 		}
 		return launch(version, opts, "shell", rest)
+	case "profile":
+		return profileCommand(args)
 	case "import":
 		return importCommand(version, args)
 	case "reset":
@@ -109,15 +122,15 @@ func imageRef(version string, o Options) string {
 	return imageRepo + ":" + version
 }
 
-func volumeName() string {
-	if v := os.Getenv("SAFECLAUDE_VOLUME"); v != "" {
-		return v
-	}
-	return fmt.Sprintf("safeclaude-home-%d", os.Getuid())
-}
-
 func launch(version string, o Options, mode string, args []string) error {
 	project, err := sandbox.ResolveProject()
+	if err != nil {
+		return err
+	}
+	if err := profile.CheckHidden(project); err != nil {
+		return err
+	}
+	st, err := findState(o.Profile, project)
 	if err != nil {
 		return err
 	}
@@ -139,9 +152,17 @@ func launch(version string, o Options, mode string, args []string) error {
 		fmt.Fprintln(os.Stderr, "safeclaude: warning:", w)
 	}
 
+	if !st.Quiet && term.IsTerminal(int(os.Stderr.Fd())) {
+		note := ""
+		if !st.exists(docker) {
+			note = ", new"
+		}
+		fmt.Fprintf(os.Stderr, "safeclaude: %s (%s%s)\n", st, st.source(), note)
+	}
+
 	tty := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	if tty && mode == "claude" {
-		offerImport(version, o, docker)
+		offerImport(version, o, docker, st)
 	}
 
 	env, names := containerEnv(os.Environ(), o.Env, sandbox.GitIdentity(project))
@@ -150,7 +171,7 @@ func launch(version string, o Options, mode string, args []string) error {
 	}
 	argv := sandbox.RunArgs(sandbox.Spec{
 		Project:  project,
-		Volume:   volumeName(),
+		Volume:   st.Volume,
 		Image:    imageRef(version, o),
 		UID:      uid,
 		GID:      gid,
@@ -226,33 +247,42 @@ func containerEnv(host, extra []string, defaults map[string]string) (env, names 
 }
 
 func reset(args []string) error {
-	yes := false
-	for _, a := range args {
-		if a != "-y" && a != "--yes" {
-			return fmt.Errorf("self reset: unknown argument %q", a)
+	yes, name := false, ""
+	for len(args) > 0 {
+		if used, err := takeProfile(args, &name); err != nil {
+			return err
+		} else if used > 0 {
+			args = args[used:]
+			continue
 		}
-		yes = true
+		if args[0] != "-y" && args[0] != "--yes" {
+			return fmt.Errorf("self reset: unknown argument %q", args[0])
+		}
+		yes, args = true, args[1:]
+	}
+	st, err := currentState(name)
+	if err != nil {
+		return err
 	}
 	docker, err := sandbox.FindDocker()
 	if err != nil {
 		return err
 	}
-	vol := volumeName()
-	if exec.Command(docker.Path, "volume", "inspect", vol).Run() != nil {
-		fmt.Println("Nothing to reset.")
+	if !st.exists(docker) {
+		fmt.Printf("Nothing to reset: there is no saved state for %s.\n", st)
 		return nil
 	}
 	if !yes {
-		fmt.Printf("This deletes the Docker volume %s: your safeclaude login, settings,\nsession history for all projects, and installed toolchains. Project files are not touched.\nDelete it? [y/N] ", vol)
+		fmt.Printf("This deletes everything saved in %s: the login, settings, session\nhistory of every project that uses it, and installed toolchains. Project files and\nother profiles are not touched. (Docker volume: %s)\nDelete it? [y/N] ", st, st.Volume)
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 			return errors.New("cancelled")
 		}
 	}
-	if out, err := exec.Command(docker.Path, "volume", "rm", vol).CombinedOutput(); err != nil {
+	if out, err := exec.Command(docker.Path, "volume", "rm", st.Volume).CombinedOutput(); err != nil {
 		return fmt.Errorf("could not delete the volume (is a safeclaude session still running?): %s", strings.TrimSpace(string(out)))
 	}
-	fmt.Println("Reset done.")
+	fmt.Printf("Reset done: %s.\n", st)
 	return nil
 }
 
@@ -268,7 +298,13 @@ func doctor(version string) error {
 	}
 
 	project, err := sandbox.ResolveProject()
+	if err == nil {
+		err = profile.CheckHidden(project)
+	}
 	report("directory", err, project)
+
+	st, stateErr := currentState("")
+	report("profile", stateErr, fmt.Sprintf("%s (%s)", st, st.source()))
 
 	docker, err := sandbox.FindDocker()
 	detail := docker.Path
@@ -284,8 +320,10 @@ func doctor(version string) error {
 		} else {
 			fmt.Printf("note  image: %s will be downloaded on first run\n", image)
 		}
-		if exec.Command(docker.Path, "volume", "inspect", volumeName()).Run() == nil {
-			report("saved state", nil, volumeName())
+		if stateErr != nil {
+			// Already reported.
+		} else if st.exists(docker) {
+			report("saved state", nil, st.Volume)
 		} else {
 			fmt.Printf("note  saved state: none yet; you will log in on first run\n")
 		}

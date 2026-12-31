@@ -8,7 +8,7 @@ Run Claude Code in a container that can see your current project and none of you
 
 [![CI](https://github.com/ashdaily/safeclaude/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ashdaily/safeclaude/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/ashdaily/safeclaude)](https://github.com/ashdaily/safeclaude/releases/latest) [![License: MIT](https://img.shields.io/github/license/ashdaily/safeclaude)](LICENSE)
 
-[Why](#why-safeclaude) · [Install](#install) · [Usage](#usage) · [Security](#security) · [FAQ](#faq)
+[Why](#why-safeclaude) · [Install](#install) · [Usage](#usage) · [Profiles](#profiles) · [Security](#security) · [FAQ](#faq)
 
 <img src="docs/demo.gif" alt="Terminal recording: safeclaude is installed with Homebrew and started in a project called my-app. Asked to read a file one level above the project, Claude replies that the file does not exist inside the sandbox." width="850">
 
@@ -32,6 +32,7 @@ Claude Code normally runs as you, so the commands it runs can reach what you can
 - **Drop-in.** Type `safeclaude` instead of `claude`. The same arguments work.
 - **Always current.** Claude Code is updated before each launch.
 - **Any language.** Python and C/C++ are built in. Node, Go, Java, Rust, Ruby and more install on demand.
+- **Clients kept apart.** Give each client a [profile](#profiles) with its own login and history.
 - **Zero setup.** No Dockerfile, no config, nothing added to your project.
 
 ## Install
@@ -84,6 +85,7 @@ Put these before any Claude Code arguments.
 
 | Option | What it does |
 |:--|:--|
+| `--profile NAME` | Uses this [profile](#profiles) for one session |
 | `--yolo` | Skips Claude Code's permission checks |
 | `--port 3000` | Opens a container port at `127.0.0.1:3000`; the server must listen on `0.0.0.0` |
 | `--env NAME` | Shares one of your environment variables |
@@ -96,6 +98,7 @@ Put these before any Claude Code arguments.
 | Command | What it does |
 |:--|:--|
 | `safeclaude self import` | Copies your Claude Code setup into the sandbox, after asking |
+| `safeclaude self profile` | Shows or sets the [profile](#profiles) for this folder |
 | `safeclaude self doctor` | Checks that your machine is ready |
 | `safeclaude self shell` | Opens a shell inside the sandbox |
 | `safeclaude self reset` | Deletes your saved login, settings, history and toolchains |
@@ -119,6 +122,59 @@ safeclaude --image my-safeclaude
 
 </details>
 
+## Profiles
+
+**One laptop, several clients, separate logins and history.**
+
+By default, all your projects share one login and history. A profile gives a folder, and everything inside it, its own.
+
+<div align="center">
+
+<img src="docs/profiles.gif" alt="Terminal recording: the folders acme and globex are each given a profile. The same command, run in a repository of each client, prints only that client's saved session." width="850">
+
+</div>
+
+> **What you just saw:** the same command, run in two repositories. Each one finds only its own client's history, because the other client's is not in the container. The sessions are samples made for the recording.
+
+Set it once per client:
+
+```sh
+cd ~/work/acme
+safeclaude self profile acme
+```
+
+From then on, `safeclaude` picks the right profile in every repository under `~/work/acme`, including ones you add later. It names the profile at each launch, so a mistake is easy to spot.
+
+| Separate for each profile | Still the same |
+|:--|:--|
+| Claude login | Docker and the container image |
+| Session history and transcripts | Open internet access |
+| Settings, skills and MCP servers | The [limits](#what-it-does-not) below |
+| Installed languages and tools, and logins such as `gh` | |
+
+| Command | What it does |
+|:--|:--|
+| `safeclaude self profile` | Shows this folder's profile and lists the others |
+| `safeclaude self profile NAME` | Sets the profile for this folder and everything inside it |
+| `safeclaude self profile --clear` | Goes back to the parent folder's profile or the shared state. Deletes nothing |
+| `safeclaude --profile NAME` | Uses another profile for one session. `shared` means the shared state |
+
+<details>
+<summary><b>Good to know before you rely on it</b></summary>
+<br>
+
+| | |
+|:--|:--|
+| **Logins** | You log in once per profile. |
+| **Earlier sessions** | They stay where they were. Setting a profile does not move or delete them. |
+| **Moved folders** | Profiles follow the path. If you rename or move a folder, set its profile again. |
+| **Other commands** | `self import`, `self shell` and `self reset` use the folder's profile too, or the one you name with `--profile`. |
+| **Where it is saved** | In `~/.config/safeclaude/profiles.json`, outside every sandbox, so Claude cannot switch profiles. safeclaude refuses to run in a folder that contains it. |
+| **If that file is damaged** | safeclaude stops with an error instead of falling back to the shared state. |
+| **Scripts** | `SAFECLAUDE_VOLUME` names a Docker volume directly, and is used instead of folder profiles. |
+
+</details>
+
 ## Security
 
 ### What safeclaude enforces
@@ -139,7 +195,7 @@ No sandbox covers everything. Know these limits before you rely on it.
 | **Your project files** | Claude can change or delete anything in the directory. Commit first, especially with `--yolo`. |
 | **Code you run later** | Build scripts, `.husky` hooks and editor tasks edited in the sandbox run with full access on your machine. Git protection covers the common paths, not all of them (submodule hooks, for example). Review changes first. |
 | **The network** | Internet access is open, and services on your machine or local network may be reachable. Malicious code could send out project contents or your saved Claude login. |
-| **Shared state** | All projects share one login, history, toolchains and settings, including any MCP keys you import. A session can read other projects' transcripts and alter shared settings or tools, but cannot see other projects' files. |
+| **Shared state** | Projects with the same [profile](#profiles), or with none, share one login, history, toolchains and settings, including any MCP keys you import. A session can read those projects' transcripts and alter shared settings or tools, but cannot see their files. |
 | **Container escapes** | Isolation is only as strong as Docker and the kernel beneath it. |
 
 ## FAQ
@@ -148,7 +204,7 @@ No sandbox covers everything. Know these limits before you rely on it.
 <summary><b>Can Claude push to GitHub?</b></summary>
 <br>
 
-Not by default, because your SSH keys and git credentials stay outside. To allow it, run `gh auth login` inside `safeclaude self shell`. That login is saved for all your safeclaude sessions.
+Not by default, because your SSH keys and git credentials stay outside. To allow it, run `gh auth login` inside `safeclaude self shell`. That login is saved for every session with the same [profile](#profiles).
 
 </details>
 
@@ -175,7 +231,7 @@ Run the import again after you change your setup. It replaces files and settings
 <summary><b>Why do I have to log in again?</b></summary>
 <br>
 
-You log in once for safeclaude, not once per project. Your existing login is not copied because its refresh token works only once: two copies would sign each other out.
+You log in once for safeclaude, or once per [profile](#profiles), not once per project. Your existing login is not copied because its refresh token works only once: two copies would sign each other out.
 
 </details>
 

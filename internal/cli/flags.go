@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/ashdaily/safeclaude/internal/profile"
 )
 
 // Options are safeclaude's own flags. Everything else goes to Claude Code.
@@ -13,6 +15,7 @@ type Options struct {
 	NoUpdate    bool
 	GitConfigRW bool
 	Image       string
+	Profile     string
 	Ports       []int
 	Env         []string
 }
@@ -45,7 +48,7 @@ func ParseArgs(args []string) (Options, []string, error) {
 				o.GitConfigRW = true
 			}
 			args = args[1:]
-		case "--port", "--env", "--image":
+		case "--port", "--env", "--image", "--profile":
 			args = args[1:]
 			if !hasValue {
 				if len(args) == 0 {
@@ -70,6 +73,11 @@ func ParseArgs(args []string) (Options, []string, error) {
 					return o, nil, fmt.Errorf("--image: %q is not an image reference", value)
 				}
 				o.Image = value
+			case "--profile":
+				if err := profile.CheckName(value); err != nil {
+					return o, nil, fmt.Errorf("--profile: %w", err)
+				}
+				o.Profile = value
 			}
 		default:
 			return o, args, nil

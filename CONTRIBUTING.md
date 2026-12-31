@@ -16,7 +16,7 @@ Development builds use the local `safeclaude:dev` image. Set `SAFECLAUDE_VOLUME`
 | Command | What it covers |
 |:--|:--|
 | `go test ./...` | Unit tests |
-| `test/e2e.sh` | Isolation, updates and languages, in real containers. Needs internet access |
+| `test/e2e.sh` | Isolation, profiles, updates and languages, in real containers. Needs internet access |
 | `test/packaging.sh dist` | Install script and apt repository. Run `goreleaser release --snapshot --clean` first |
 
 CI runs all of these on every pull request. Changes to what the container can see or do should come with a check in `test/e2e.sh`.
@@ -26,6 +26,7 @@ CI runs all of these on every pull request. Changes to what the container can se
 | Path | Contents |
 |:--|:--|
 | `internal/cli` | Options and commands |
+| `internal/profile` | Which saved state each folder uses |
 | `internal/sandbox` | Directory checks, git protection and the `docker run` arguments |
 | `image` | Container image, and the entrypoint that installs and updates Claude Code |
 | `packaging`, `install.sh` | Homebrew formula, apt repository and install script |

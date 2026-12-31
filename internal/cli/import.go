@@ -20,11 +20,18 @@ type importOptions struct {
 	Yes     bool
 	DryRun  bool
 	Servers []string
+	Profile string
 }
 
 func parseImportArgs(args []string) (importOptions, error) {
 	var o importOptions
 	for i := 0; i < len(args); i++ {
+		if used, err := takeProfile(args[i:], &o.Profile); err != nil {
+			return o, err
+		} else if used > 0 {
+			i += used - 1
+			continue
+		}
 		name, value, hasValue := strings.Cut(args[i], "=")
 		switch {
 		case args[i] == "-y", args[i] == "--yes":
@@ -59,6 +66,10 @@ func importCommand(version string, args []string) error {
 	if err != nil {
 		return err
 	}
+	st, err := currentState(o.Profile)
+	if err != nil {
+		return err
+	}
 	plan, err := loadPlan()
 	if err != nil {
 		return err
@@ -79,6 +90,9 @@ func importCommand(version string, args []string) error {
 	if err != nil {
 		return err
 	}
+	if !st.Quiet {
+		fmt.Printf("Importing into %s (%s).\n", st, st.source())
+	}
 	describe(os.Stdout, plan)
 	servers, ok, err := choose(os.Stdin, os.Stdout, plan, o)
 	if err != nil {
@@ -88,13 +102,13 @@ func importCommand(version string, args []string) error {
 		fmt.Println("Nothing was copied.")
 		return nil
 	}
-	return runImport(version, Options{}, docker, plan, servers)
+	return runImport(version, Options{}, docker, st, plan, servers)
 }
 
 // offerImport proposes an import the first time safeclaude runs. Problems are
 // reported but never stop the launch.
-func offerImport(version string, o Options, docker sandbox.Docker) {
-	if exec.Command(docker.Path, "volume", "inspect", volumeName()).Run() == nil {
+func offerImport(version string, o Options, docker sandbox.Docker, st state) {
+	if st.exists(docker) {
 		return
 	}
 	plan, err := loadPlan()
@@ -109,12 +123,12 @@ func offerImport(version string, o Options, docker sandbox.Docker) {
 	describe(os.Stdout, plan)
 	servers, ok, err := choose(os.Stdin, os.Stdout, plan, importOptions{})
 	if err == nil && ok {
-		err = runImport(version, o, docker, plan, servers)
+		err = runImport(version, o, docker, st, plan, servers)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "safeclaude: warning: nothing was imported:", err)
 	} else if !ok {
-		fmt.Println("Skipped. You can do this later with: safeclaude self import")
+		fmt.Println("Skipped. You can do this later with: safeclaude self import" + st.args())
 	}
 }
 
@@ -251,14 +265,14 @@ func printable(s string) string {
 	}, s)
 }
 
-func runImport(version string, o Options, docker sandbox.Docker, p *importer.Plan, servers []importer.Server) error {
+func runImport(version string, o Options, docker sandbox.Docker, st state, p *importer.Plan, servers []importer.Server) error {
 	// A running Claude keeps its settings in memory and would write over them.
-	out, err := exec.Command(docker.Path, "ps", "-q", "--filter", "volume="+volumeName()).Output()
+	out, err := exec.Command(docker.Path, "ps", "-q", "--filter", "volume="+st.Volume).Output()
 	if err != nil {
 		return errors.New("could not check for running sessions")
 	}
 	if len(bytes.TrimSpace(out)) > 0 {
-		return errors.New("a safeclaude session is running. Exit it, then run: safeclaude self import")
+		return errors.New("a safeclaude session is running. Exit it, then run: safeclaude self import" + st.args())
 	}
 
 	var archive bytes.Buffer
@@ -267,7 +281,7 @@ func runImport(version string, o Options, docker sandbox.Docker, p *importer.Pla
 	}
 	uid, gid := containerUser(docker)
 	cmd := exec.Command(docker.Path, sandbox.RunArgs(sandbox.Spec{
-		Volume: volumeName(), Image: imageRef(version, o), UID: uid, GID: gid,
+		Volume: st.Volume, Image: imageRef(version, o), UID: uid, GID: gid,
 		NoNetwork: true, Mode: "shell", Args: []string{"-c", importer.Script},
 	})...)
 	cmd.Env = dockerEnv(os.Environ())

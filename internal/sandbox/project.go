@@ -20,6 +20,19 @@ var reserved = []string{
 // ResolveProject returns the current directory with symlinks resolved, or an
 // error if mounting it would expose more than one project.
 func ResolveProject() (string, error) {
+	dir, err := CurrentDir()
+	if err != nil {
+		return "", err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", errors.New("cannot find your home directory; is HOME set?")
+	}
+	return dir, checkProject(dir, home)
+}
+
+// CurrentDir returns the current directory with symlinks resolved.
+func CurrentDir() (string, error) {
 	wd, err := os.Getwd()
 	if err != nil {
 		return "", fmt.Errorf("cannot read the current directory: %w", err)
@@ -28,11 +41,7 @@ func ResolveProject() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve the current directory: %w", err)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", errors.New("cannot find your home directory; is HOME set?")
-	}
-	return dir, checkProject(dir, home)
+	return dir, nil
 }
 
 func checkProject(dir, home string) error {

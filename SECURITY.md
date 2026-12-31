@@ -19,6 +19,7 @@ This is a small project maintained by one person. You will get a reply as soon a
 | In scope | Examples |
 |:--|:--|
 | **Reaching host files** | Reading or changing anything outside the current directory |
+| **Crossing profiles** | Reading or changing the saved state of another [profile](README.md#profiles), or switching the profile of a later session |
 | **Running code on the host** | Getting around the protection of `.git/config` or `.git/hooks` |
 | **Gaining privileges** | Becoming root in the container, regaining capabilities, or reaching Docker |
 | **Leaking secrets** | Passing in environment variables that were not asked for, or `self import` copying something it says it will not |

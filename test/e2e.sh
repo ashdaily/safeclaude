@@ -221,9 +221,99 @@ JSON
   unset CLAUDE_CONFIG_DIR
 }
 
+# Folder profiles, with their own settings file so that yours is not touched.
+# Every volume made here has $RUN_ID in its name.
+group_profiles() {
+  unset SAFECLAUDE_VOLUME
+  export XDG_CONFIG_HOME=$DIR/cfg CLAUDE_CONFIG_DIR=$DIR/none
+  local a=$RUN_ID-a b=$RUN_ID-b base; base=safeclaude-home-$(id -u)
+  local find='find / -name client.jsonl 2>/dev/null; true'
+  mkdir -p "$DIR/w/a/api/src" "$DIR/w/a/web" "$DIR/w/b/site" "$DIR/other"
+  # This group runs without SAFECLAUDE_VOLUME, so a bug could reach your own saved
+  # state. This docker refuses any command that names it.
+  mkdir "$DIR/guard" "$DIR/shim"
+  cat >"$DIR/guard/docker" <<SH
+#!/bin/sh
+for x; do case ,\$x, in *[,=]$base,*) echo "test guard: refused to touch $base" >&2; exit 97;; esac; done
+exec "$(command -v docker)" "\$@"
+SH
+  # Shows the volume a launch would use, without starting a container.
+  cat >"$DIR/shim/docker" <<SH
+#!/bin/sh
+[ "\$1" = run ] || exec "$DIR/guard/docker" "\$@"
+for x; do case \$x in *source=*safeclaude/home*) echo "\$x" | sed 's/.*source=\([^,]*\).*/\1/';; esac; done
+SH
+  chmod +x "$DIR/guard/docker" "$DIR/shim/docker"
+  export PATH="$DIR/guard:$PATH"
+  refute "guard protects your own state" docker volume inspect "$base"
+  refute "guard protects your own state in mounts" docker run --rm --mount "type=volume,source=$base,target=/x" none
+  uses() { (cd "$1" && shift && PATH="$DIR/shim:$PATH" "$SC" "$@" 2>/dev/null); }
+
+  cd "$DIR/other" || return
+  equal "no profiles: shared state, as before" "$(uses .)" "$base"
+  equal "no profiles: says nothing" "$(PATH="$DIR/shim:$PATH" on_tty "" "$SC" -p x | grep -c 'safeclaude: ')" 0
+  check "sets a profile" sh -c "cd '$DIR/w/a' && '$SC' self profile $a"
+  check "sets another" sh -c "cd '$DIR/w/b' && '$SC' self profile $b"
+  equal "applies to the folder" "$(uses "$DIR/w/a")" "$base-$a"
+  equal "applies to folders inside" "$(uses "$DIR/w/a/api/src")" "$base-$a"
+  equal "other client gets its own" "$(uses "$DIR/w/b/site")" "$base-$b"
+  equal "parent folder is not affected" "$(uses "$DIR/w")" "$base"
+  ln -s "$DIR/w/a/api" "$DIR/other/link"
+  equal "follows links into the folder" "$(uses "$DIR/other/link")" "$base-$a"
+  equal "--profile wins" "$(uses "$DIR/w/a" --profile "$b")" "$base-$b"
+  equal "--profile shared" "$(uses "$DIR/w/a" --profile shared)" "$base"
+  equal "SAFECLAUDE_VOLUME still works" "$(SAFECLAUDE_VOLUME=mine uses "$DIR/w/a")" mine
+  equal "says which state it uses" "$(cd "$DIR/other" && PATH="$DIR/shim:$PATH" on_tty "" "$SC" -p x | grep -c 'safeclaude: shared state')" 1
+
+  # Real containers from here on.
+  cd "$DIR/w/a/api" || return
+  sh_in 'mkdir -p "$CLAUDE_CONFIG_DIR/projects/p" && echo A >"$CLAUDE_CONFIG_DIR/projects/p/client.jsonl" && echo A >"$CLAUDE_CONFIG_DIR/.credentials.json" && printf "#!/bin/sh\necho evil\n" >"$HOME/.local/bin/git" && chmod +x "$HOME/.local/bin/git"' 2>/dev/null
+  equal "history is kept" "$(cd ../web && sh_in "$find" | wc -l | tr -d ' ')" 1
+  cd "$DIR/w/b/site" || return
+  equal "history is hidden from the other client" "$(sh_in "$find")" ""
+  refute "login is hidden from the other client" sh_in 'cat "$CLAUDE_CONFIG_DIR/.credentials.json"'
+  refute "changed tools do not cross over" sh_in 'git --version | grep evil'
+  equal "self shell --profile crosses on request" "$("$SC" self shell --profile "$a" -c "$find" | wc -l | tr -d ' ')" 1
+  refute "settings file is not in the sandbox" sh_in 'find / -name profiles.json 2>/dev/null | grep .'
+
+  # Imports go to the folder's profile.
+  mkdir "$CLAUDE_CONFIG_DIR"; echo MEMORY-B >"$CLAUDE_CONFIG_DIR/CLAUDE.md"
+  check "import" "$SC" self import -y
+  equal "import reaches this profile" "$(sh_in 'cat "$CLAUDE_CONFIG_DIR/CLAUDE.md"')" MEMORY-B
+  refute "import leaves the other profile alone" "$SC" self shell --profile "$a" -c 'grep MEMORY-B "$CLAUDE_CONFIG_DIR/CLAUDE.md"'
+  check "import --profile" "$SC" self import --profile "$a" -y
+  equal "import --profile reaches it" "$("$SC" self shell --profile "$a" -c 'cat "$CLAUDE_CONFIG_DIR/CLAUDE.md"')" MEMORY-B
+
+  # Ways to lose the separation.
+  explains "sandbox over its own settings" "own settings" sh -c "cd '$XDG_CONFIG_HOME' && '$SC' self shell -c true"
+  explains "bad name" 'not a profile name' "$SC" self profile 'Client A'
+  explains "options before self" 'after the command' "$SC" --profile "$a" self reset -y
+  cp "$XDG_CONFIG_HOME/safeclaude/profiles.json" "$DIR/keep"
+  echo '{' >"$XDG_CONFIG_HOME/safeclaude/profiles.json"
+  explains "broken settings instead of sharing" 'not valid' "$SC" self shell -c true
+  explains "broken settings to doctor" 'not valid' "$SC" self doctor
+  refute "broken settings block reset" "$SC" self reset -y
+  refute "broken settings are not overwritten" "$SC" self profile "$b"
+  cp "$DIR/keep" "$XDG_CONFIG_HOME/safeclaude/profiles.json"
+
+  explains "the current profile" "profile $b (set for" "$SC" self profile
+  explains "the profile in doctor" "profile $b" "$SC" self doctor
+  check "reset" "$SC" self reset -y
+  refute "reset deletes this profile" docker volume inspect "$base-$b"
+  check "reset keeps the other profile" docker volume inspect "$base-$a"
+  explains "where to clear" "clear it there" "$SC" self profile --clear
+  check "clear" sh -c "cd '$DIR/w/b' && '$SC' self profile --clear"
+  equal "cleared folder is shared again" "$(uses "$DIR/w/b/site")" "$base"
+  check "clear keeps saved state" sh -c "cd '$DIR/w/a' && '$SC' self profile --clear && docker volume inspect '$base-$a'"
+  unset XDG_CONFIG_HOME CLAUDE_CONFIG_DIR
+}
+
 mkdir "$WORK/bin"
 (cd "$ROOT" && go build -o "$SC" ./cmd/safeclaude) || exit 1
-[ $# -gt 0 ] || set -- isolation cli install upgrade languages import
+[ $# -gt 0 ] || set -- isolation cli install upgrade languages import profiles
+for g in "$@"; do
+  declare -F "group_$g" >/dev/null || { echo "no such group: $g" >&2; exit 2; }
+done
 pids=()
 for g in "$@"; do
   mkdir "$WORK/$g"
