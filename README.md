@@ -207,6 +207,8 @@ Claude Code does not skip permission checks for root. This affects you if you ru
 
 Bug reports and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers building, testing and releasing.
 
+Found a way out of the sandbox? Please report it privately, as described in [SECURITY.md](SECURITY.md).
+
 ---
 
 <div align="center">
