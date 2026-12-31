@@ -111,7 +111,7 @@ Put these before any Claude Code arguments.
 Claude installs languages by itself, using [mise](https://mise.jdx.dev), and they are kept between sessions. For system packages, extend the image:
 
 ```dockerfile
-FROM ghcr.io/ashdaily/safeclaude:0.1.0
+FROM ghcr.io/ashdaily/safeclaude:0.3.0
 RUN apt-get update && apt-get install -y ffmpeg
 ```
 
